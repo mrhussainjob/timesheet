@@ -11,12 +11,17 @@
   --line:#dde2e8; --line-2:#c5cdd6; --accent:#1f6f8b; --accent-soft:#e3f0f4;
   --ok:#2c6145; --ok-bg:#e6f2ea; --warn:#8a5a12; --warn-bg:#fdf3e3;
   --bad:#8d3425; --bad-bg:#fbeae7; --idle:#5a6572; --idle-bg:#eef1f4;
+  /* categorical slots 1-6, fixed order, validated on the adjacent pairlist */
+  --viz-s1:#257de0; --viz-s2:#f47230; --viz-s3:#00b894; --viz-s4:#f2a600;
+  --viz-s5:#ee7fac; --viz-s6:#008a17; --viz-other:#8b96a3; --viz-other-ink:#ffffff;
 }
 @media (prefers-color-scheme:dark){
   :root{--bg:#0e1114;--surface:#161a1f;--surface-2:#1b2026;--fg:#e6eaef;--muted:#93a0ae;
     --line:#252c34;--line-2:#333c46;--accent:#6fb6d2;--accent-soft:#132a33;
     --ok:#74c79b;--ok-bg:#122319;--warn:#d6a35a;--warn-bg:#271d0e;
-    --bad:#e59382;--bad-bg:#2a1512;--idle:#9aa5b1;--idle-bg:#1d232a;color-scheme:dark;}
+    --bad:#e59382;--bad-bg:#2a1512;--idle:#9aa5b1;--idle-bg:#1d232a;color-scheme:dark;
+    --viz-s1:#338ced;--viz-s2:#e76624;--viz-s3:#00a888;--viz-s4:#d28e05;
+    --viz-s5:#e24d8b;--viz-s6:#0aac23;--viz-other:#6b7682;--viz-other-ink:#ffffff;}
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);
@@ -126,6 +131,14 @@ table.grid tr.total td{background:var(--accent-soft);font-weight:700;border-top:
 .viz-table summary:hover{color:var(--accent)}
 .viz-table table.grid{margin-top:8px;min-width:0}
 .shell{position:relative}
+
+.viz-share-bar{height:28px;max-width:720px;margin:10px 0 0}
+.viz-share{font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;
+  font-family:ui-sans-serif,system-ui,sans-serif}
+.viz-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0 2px;max-width:720px}
+.viz-key{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;color:var(--muted)}
+.viz-key i{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+.viz-key b{color:var(--fg);font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
@@ -486,6 +499,7 @@ function viewLogs() {
 
 
 
+
 /* =================================================================== charts
 
    Two forms, both magnitude, so both are bars; one series each, so no
@@ -497,6 +511,7 @@ function viewLogs() {
    =================================================================== */
 
 const VIZ = { barMax: 24, gap: 2, radius: 4 };
+const VIZ_INK = ['', '#ffffff', '#ffffff', '#ffffff', '#191919', '#ffffff', '#ffffff'];
 
 function niceTicks(max, count) {
   if (max <= 0) return [0];
@@ -595,6 +610,82 @@ const tableView = (head, body) => `
     </table></div>
   </details>`;
 
+
+/* --------------------------------------------------- share of the month
+
+   Part-to-whole, read at a glance: a tall segmented bar, not a pie. Angles
+   are the hardest thing to compare by eye, which is exactly what a pie asks
+   you to do; blocks on a common line are read by length. Each block prints
+   its share, the legend carries the hours, and the table view carries both.
+
+   Palette: categorical slots 1-6 in fixed order (validated on the adjacent
+   pairlist in both modes). Six named parts at most; the rest fold into
+   "Other" so no two blocks are ever too close to tell apart.
+   ------------------------------------------------------------------- */
+
+const SHARE_MAX = 6;
+const VIZ_SLOTS_LIGHT = ['', '#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17'];
+
+/** White or near-black on a fill, whichever is readable. */
+function inkOn(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const L = 0.2126 * f((n >> 16) & 255) + 0.7152 * f((n >> 8) & 255) + 0.0722 * f(n & 255);
+  return L > 0.45 ? '#191919' : '#ffffff';
+}
+
+/** Fold a long tail into one "Other" block so the figure stays readable. */
+function shareParts(items) {
+  if (items.length <= SHARE_MAX) return items.map((it, i) => ({ ...it, slot: i + 1 }));
+  const keep = items.slice(0, SHARE_MAX - 1).map((it, i) => ({ ...it, slot: i + 1 }));
+  const rest = items.slice(SHARE_MAX - 1);
+  keep.push({
+    name: `Other (${rest.length} people)`,
+    hours: Math.round(rest.reduce((t, r) => t + r.hours, 0) * 100) / 100,
+    slot: 0, others: rest.map(r => r.name),
+  });
+  return keep;
+}
+
+function chartShare(items, month) {
+  const parts = shareParts(items);
+  const total = parts.reduce((t, p) => t + p.hours, 0);
+  if (!total) return `<div class="empty">Nobody has hours in ${monthLabel(month)}.</div>`;
+
+  const W = 720, H = 28, GAP = 2;
+  const usable = W - GAP * (parts.length - 1);
+  let x = 0;
+  const blocks = parts.map(p => {
+    const w = (p.hours / total) * usable;
+    const pct = Math.round((p.hours / total) * 1000) / 10;
+    const seg = { ...p, x, w, pct };
+    x += w + GAP;
+    return seg;
+  });
+
+  const svg = blocks.map(b => {
+    const fill = b.slot === 0 ? 'var(--viz-other)' : `var(--viz-s${b.slot})`;
+    const ink  = b.slot === 0 ? 'var(--viz-other-ink)' : VIZ_INK[b.slot];
+    const label = b.w >= 38 ? `<text class="viz-share" x="${b.x + 8}" y="${H / 2 + 4}"
+        fill="${ink}">${b.pct}%</text>` : '';
+    return `<g class="viz-bar" data-tip="${esc(b.name)} — ${hrs(b.hours)} h · ${b.pct}% of ${monthLabel(month)}">
+      <rect x="${b.x}" y="0" width="${Math.max(0.5, b.w)}" height="${H}" rx="4" ry="4" fill="${fill}"></rect>
+      ${label}</g>`;
+  }).join('');
+
+  const legend = `<div class="viz-legend">${blocks.map(b => `
+    <span class="viz-key"><i style="background:${b.slot === 0 ? 'var(--viz-other)' : `var(--viz-s${b.slot})`}"></i>${esc(b.name)}
+      <b>${hrs(b.hours)} h</b></span>`).join('')}</div>`;
+
+  return `
+    <svg class="viz viz-share-bar" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
+      aria-label="Share of ${monthLabel(month)} hours: ${blocks.map(b => `${b.name} ${b.pct} percent`).join(', ')}">
+      ${svg}</svg>
+    ${legend}
+    ${tableView(['Person', 'Hours', 'Share'],
+      blocks.map(b => [b.name, hrs(b.hours), b.pct + '%']))}`;
+}
+
 function viewCharts() {
   const s = cache.summary;
   if (!s) return '<div class="empty">Loading…</div>';
@@ -622,6 +713,13 @@ function viewCharts() {
     .filter(p => p.hours > 0)
     .sort((a, b) => b.hours - a.hours);
 
+  const share = `
+    <div class="panel pad">
+      <h2>Share of ${monthLabel(month)}</h2>
+      <p class="small muted">Who the month's hours went to, as a proportion of the whole.</p>
+      ${chartShare(items, month)}
+    </div>`;
+
   const byPerson = `
     <div class="panel pad">
       <h2>Hours by person — ${monthLabel(month)}</h2>
@@ -634,7 +732,7 @@ function viewCharts() {
   return `
     <div class="toolbar">${monthSelect(cache.dash && cache.dash.months)}
       <div class="sp"></div><button class="sm" data-act="reload">Refresh</button></div>
-    ${byPerson}${overTime}
+    ${share}${byPerson}${overTime}
     <div id="viztip" class="viz-tip hide"></div>`;
 }
 
