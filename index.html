@@ -101,6 +101,31 @@ table.grid tr.total td{background:var(--accent-soft);font-weight:700;border-top:
 .start h1{margin:0;font-size:1.3rem;letter-spacing:-.02em}
 .start label{font-size:.7rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600;margin-top:4px}
 .hide{display:none}
+
+/* ---------------------------------------------------------------- charts */
+.viz{width:100%;max-width:720px;height:auto;display:block;margin:4px 0 2px;
+  --viz-series:#257de0;--viz-grid:#e6eaee;--viz-axis:#c9d0d8}
+@media (prefers-color-scheme:dark){
+  .viz{--viz-series:#338ced;--viz-grid:#232a32;--viz-axis:#2f3843}
+}
+.viz-fill{fill:var(--viz-series)}
+.viz-grid{stroke:var(--viz-grid);stroke-width:1}
+.viz-axis{stroke:var(--viz-axis);stroke-width:1}
+.viz-tick,.viz-name{fill:var(--muted);font-size:11px;
+  font-family:ui-sans-serif,system-ui,sans-serif}
+.viz-val{fill:var(--fg);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;
+  font-family:ui-sans-serif,system-ui,sans-serif}
+.viz-hit{fill:transparent}
+.viz-bar:hover .viz-fill{opacity:.82}
+.viz-tip{position:absolute;z-index:20;max-width:220px;background:var(--surface);
+  color:var(--fg);border:1px solid var(--line-2);border-radius:6px;padding:6px 9px;
+  font-size:.8rem;pointer-events:none;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.viz-table{margin-top:10px}
+.viz-table summary{cursor:pointer;color:var(--muted);font-size:.78rem;
+  text-transform:uppercase;letter-spacing:.06em;font-weight:600;padding:4px 0}
+.viz-table summary:hover{color:var(--accent)}
+.viz-table table.grid{margin-top:8px;min-width:0}
+.shell{position:relative}
 </style>
 </head>
 <body>
@@ -309,7 +334,9 @@ function screenNoToken() {
 
 function shell(inner) {
   const tabs = [['sheet', adminFor ? 'Timesheet' : 'My timesheet']];
-  if (isAdmin()) tabs.push(['dash', 'Dashboard'], ['people', 'People'], ['logs', 'Logs']);
+  if (isAdmin()) tabs.push(['dash', 'Dashboard']);
+  tabs.push(['charts', 'Charts']);
+  if (isAdmin()) tabs.push(['people', 'People'], ['logs', 'Logs']);
   if (!tabs.some(t => t[0] === tab)) tab = 'sheet';
   return `
     <div class="top">
@@ -457,6 +484,160 @@ function viewLogs() {
       rate change and payment is here with who did it.</p>`;
 }
 
+
+
+/* =================================================================== charts
+
+   Two forms, both magnitude, so both are bars; one series each, so no
+   legend is needed and the title says what is plotted. Marks follow the
+   house spec: <=24px thick, 4px rounded at the data end and square at the
+   baseline, a 2px surface gap between neighbours, hairline recessive
+   gridlines, selective direct labels, and a table view underneath for
+   anyone who cannot use the picture.
+   =================================================================== */
+
+const VIZ = { barMax: 24, gap: 2, radius: 4 };
+
+function niceTicks(max, count) {
+  if (max <= 0) return [0];
+  const raw = max / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(s => s * mag).find(s => s >= raw) || 10 * mag;
+  const out = [];
+  for (let v = 0; v < max + step; v += step) {
+    out.push(Math.round(v * 100) / 100);
+    if (v >= max) break;              // the last tick must cover the data
+  }
+  return out;
+}
+
+/** A bar whose data end is rounded and whose baseline end is square. */
+function barPath(x, y, w, h, horizontal) {
+  const r = Math.min(VIZ.radius, horizontal ? w : h);
+  if (r <= 0.5) return `M${x} ${y}h${w}v${h}h${-w}z`;
+  return horizontal
+    ? `M${x} ${y}h${w - r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(w - r)}z`
+    : `M${x} ${y + r}a${r} ${r} 0 0 1 ${r} ${-r}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - r}h${-w}z`;
+}
+
+/** Horizontal bars: one row per person. Names are long, so they go on the left. */
+function chartPeople(items, month) {
+  if (!items.length) return `<div class="empty">Nobody has hours in ${monthLabel(month)}.</div>`;
+  const W = 720, padL = 150, padR = 60, padT = 10, pitch = 30, barH = Math.min(VIZ.barMax, pitch - 8);
+  const H = padT + items.length * pitch + 26;
+  const max = Math.max(...items.map(i => i.hours));
+  const ticks = niceTicks(max, 4);
+  const span = ticks[ticks.length - 1] || 1;
+  const x = v => padL + (v / span) * (W - padL - padR);
+
+  const grid = ticks.map(t => `
+    <line class="viz-grid" x1="${x(t)}" y1="${padT}" x2="${x(t)}" y2="${padT + items.length * pitch}"></line>
+    <text class="viz-tick" x="${x(t)}" y="${padT + items.length * pitch + 16}" text-anchor="middle">${t}</text>`).join('');
+
+  const bars = items.map((it, i) => {
+    const y = padT + i * pitch + (pitch - barH) / 2;
+    const w = Math.max(1, x(it.hours) - padL);
+    return `<g class="viz-bar" data-tip="${esc(it.name)} — ${hrs(it.hours)} h${it.paid ? ' · paid' : ''}">
+      <rect class="viz-hit" x="${padL}" y="${padT + i * pitch}" width="${W - padL - padR}" height="${pitch}"></rect>
+      <text class="viz-name" x="${padL - 10}" y="${y + barH / 2 + 4}" text-anchor="end">${esc(it.name)}</text>
+      <path class="viz-fill" d="${barPath(padL, y, w, barH, true)}"></path>
+      <text class="viz-val" x="${padL + w + 8}" y="${y + barH / 2 + 4}">${hrs(it.hours)}</text>
+    </g>`;
+  }).join('');
+
+  return `<svg class="viz" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMinYMin meet" role="img"
+    aria-label="Hours by person for ${monthLabel(month)}">
+    <line class="viz-axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + items.length * pitch}"></line>
+    ${grid}${bars}</svg>`;
+}
+
+/** Columns over time: one per month. */
+function chartMonths(points, label) {
+  if (!points.length) return `<div class="empty">No hours recorded yet.</div>`;
+  const W = 720, padL = 46, padR = 12, padT = 18, plotH = 190;
+  const H = padT + plotH + 34;
+  const max = Math.max(...points.map(p => p.hours));
+  const ticks = niceTicks(max, 4);
+  const span = ticks[ticks.length - 1] || 1;
+  const y = v => padT + plotH - (v / span) * plotH;
+  const pitch = (W - padL - padR) / points.length;
+  const barW = Math.min(VIZ.barMax, pitch - VIZ.gap - 10);
+
+  const grid = ticks.map(t => `
+    <line class="viz-grid" x1="${padL}" y1="${y(t)}" x2="${W - padR}" y2="${y(t)}"></line>
+    <text class="viz-tick" x="${padL - 8}" y="${y(t) + 4}" text-anchor="end">${t}</text>`).join('');
+
+  const bars = points.map((p, i) => {
+    const cx = padL + i * pitch + pitch / 2;
+    const h = Math.max(1, padT + plotH - y(p.hours));
+    const short = monthLabel(p.month).replace(/(\w{3})\w* (\d{4})/, '$1 ’' + p.month.slice(2, 4));
+    return `<g class="viz-bar" data-tip="${esc(monthLabel(p.month))} — ${hrs(p.hours)} h${label ? ' · ' + esc(label) : ''}">
+      <rect class="viz-hit" x="${cx - pitch / 2}" y="${padT}" width="${pitch}" height="${plotH}"></rect>
+      <path class="viz-fill" d="${barPath(cx - barW / 2, y(p.hours), barW, h, false)}"></path>
+      <text class="viz-val" x="${cx}" y="${y(p.hours) - 6}" text-anchor="middle">${hrs(p.hours)}</text>
+      <text class="viz-name" x="${cx}" y="${padT + plotH + 18}" text-anchor="middle">${esc(short)}</text>
+    </g>`;
+  }).join('');
+
+  return `<svg class="viz" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMinYMin meet" role="img"
+    aria-label="Hours by month">
+    ${grid}
+    <line class="viz-axis" x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}"></line>
+    ${bars}</svg>`;
+}
+
+const tableView = (head, body) => `
+  <details class="viz-table"><summary>Table view</summary>
+    <div class="scroll"><table class="grid">
+      <thead><tr>${head.map(h => `<th${/^(Hours|Amount)$/.test(h) ? ' class="n"' : ''}>${h}</th>`).join('')}</tr></thead>
+      <tbody>${body.map(r => `<tr>${r.map((c, i) =>
+        `<td${/^[\d.,]+$/.test(String(c)) ? ' class="n"' : ''}>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table></div>
+  </details>`;
+
+function viewCharts() {
+  const s = cache.summary;
+  if (!s) return '<div class="empty">Loading…</div>';
+
+  const monthsAsc = s.months.slice();
+  const totalFor = m => Math.round(s.people.reduce((t, p) => t + (p.byMonth[m] || 0), 0) * 100) / 100;
+
+  // Over time: everyone's total for an admin, their own for anybody else.
+  const points = monthsAsc.map(m => ({ month: m, hours: totalFor(m) })).filter(p => p.hours > 0);
+  const overTime = `
+    <div class="panel pad">
+      <h2>${s.mine ? 'My hours by month' : 'Total hours by month'}</h2>
+      <p class="small muted">${s.mine ? 'Every month you have recorded.'
+        : 'Everyone added together, so you can see the shape of the year.'}</p>
+      ${chartMonths(points, '')}
+      ${tableView(['Month', 'Hours'], points.map(p => [monthLabel(p.month), hrs(p.hours)]))}
+    </div>`;
+
+  if (s.mine) return overTime;
+
+  // Per person for the selected month.
+  const items = s.people
+    .map(p => ({ name: p.name, email: p.email, hours: p.byMonth[month] || 0,
+                 paid: !!s.paid[p.email + '|' + month] }))
+    .filter(p => p.hours > 0)
+    .sort((a, b) => b.hours - a.hours);
+
+  const byPerson = `
+    <div class="panel pad">
+      <h2>Hours by person — ${monthLabel(month)}</h2>
+      <p class="small muted">Longest first. Paid months are marked in the tooltip and the table.</p>
+      ${chartPeople(items, month)}
+      ${tableView(['Person', 'Hours', 'Status'],
+        items.map(p => [p.name, hrs(p.hours), p.paid ? 'Paid' : 'Unpaid']))}
+    </div>`;
+
+  return `
+    <div class="toolbar">${monthSelect(cache.dash && cache.dash.months)}
+      <div class="sp"></div><button class="sm" data-act="reload">Refresh</button></div>
+    ${byPerson}${overTime}
+    <div id="viztip" class="viz-tip hide"></div>`;
+}
+
 /* --------------------------------------------------------------- paint */
 
 function paint() {
@@ -469,6 +650,7 @@ function paint() {
   app.innerHTML = shell(
     tab === 'sheet'  ? viewSheet()  :
     tab === 'dash'   ? viewDash()   :
+    tab === 'charts' ? viewCharts() :
     tab === 'people' ? viewPeople() : viewLogs());
   flash = null;
   wire();
@@ -481,6 +663,10 @@ async function loadTab() {
     cache.month = await api('month', { month, who: adminFor || undefined });
     if (!month && cache.month.month) month = cache.month.month;
   } else if (tab === 'dash')   cache.dash = await api('dashboard', { month });
+  else if (tab === 'charts') {
+    cache.summary = await api('summary');
+    if (isAdmin() && !cache.dash) cache.dash = await api('dashboard', { month });
+  }
   else if (tab === 'people')   cache.people = (await api('people')).people;
   else if (tab === 'logs')     cache.logs = (await api('logs', { q: cache.logQ || '', limit: 300 })).rows;
 }
@@ -572,6 +758,21 @@ function wire() {
       await api('setPerson', p);
       cache.people = (await api('people')).people;
     });
+  });
+
+  const tip = document.getElementById('viztip');
+  app.querySelectorAll('.viz-bar').forEach(g => {
+    const show = e => {
+      if (!tip) return;
+      tip.textContent = g.dataset.tip;
+      tip.classList.remove('hide');
+      const r = app.getBoundingClientRect();
+      tip.style.left = Math.min(e.clientX - r.left + 14, app.clientWidth - 220) + 'px';
+      tip.style.top  = (e.clientY - r.top + window.scrollY - 8) + 'px';
+    };
+    g.addEventListener('mousemove', show);
+    g.addEventListener('mouseenter', show);
+    g.addEventListener('mouseleave', () => tip && tip.classList.add('hide'));
   });
 
   const q = document.getElementById('q');

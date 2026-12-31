@@ -17,7 +17,7 @@
 var SHEETS = {
   people:  ['id', 'name', 'email', 'rate', 'role', 'token', 'active'],
   entries: ['email', 'day', 'in', 'out', 'note', 'updatedAt'],
-  periods: ['email', 'month', 'paid', 'paidAt'],
+  periods: ['email', 'month', 'paid', 'paidAt', 'rate'],
   log:     ['at', 'who', 'action', 'target', 'detail']
 };
 
@@ -71,6 +71,7 @@ function route(p) {
     case 'setPerson': return setPerson(who, p);
     case 'paid':      return setPaid(who, p);
     case 'logs':      return { ok: true, rows: readLogs(who, p) };
+    case 'summary':   return summary(who, p);
     default: throw new Error('Unknown action: ' + action);
   }
 }
@@ -85,6 +86,15 @@ function hasBook() {
 
 function tab(name) {
   var ss = book(), sh = ss.getSheetByName(name);
+  if (sh) {
+    // a sheet made by an older version may be short a column
+    var have = sh.getLastColumn();
+    if (have < SHEETS[name].length) {
+      sh.getRange(1, have + 1, 1, SHEETS[name].length - have)
+        .setValues([SHEETS[name].slice(have)]).setFontWeight('bold');
+    }
+    return sh;
+  }
   if (!sh) {
     sh = ss.insertSheet(name);
     sh.appendRow(SHEETS[name]);
@@ -209,7 +219,10 @@ function knownMonths() {
   rows('entries').forEach(function (r) { seen[dayKey(r.day).slice(0, 7)] = 1; });
   rows('periods').forEach(function (r) { seen[monthKey(r.month)] = 1; });
   var now = new Date();
-  seen[now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2)] = 1;
+  for (var k = -1; k <= 1; k++) {
+    var d = new Date(now.getFullYear(), now.getMonth() + k, 1);
+    seen[d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2)] = 1;
+  }
   return Object.keys(seen).filter(function (m) { return /^\d{4}-\d{2}$/.test(m); }).sort().reverse();
 }
 
@@ -259,10 +272,15 @@ function setPaid(who, p) {
     var paid = p.paid === true || p.paid === 'true';
     var all = rows('periods');
     var existing = all.filter(function (r) { return r.email === email && monthKey(r.month) === m; })[0];
-    var rec = { email: email, month: m, paid: paid, paidAt: paid ? new Date() : '' };
+    // Freeze the rate being paid. Without this, changing someone's rate later
+    // would silently restate what you already paid them.
+    var person = rows('people').filter(function (x) { return String(x.email) === email; })[0];
+    var rec = { email: email, month: m, paid: paid, paidAt: paid ? new Date() : '',
+                rate: paid ? (Number(person && person.rate) || 0) : '' };
     if (existing) writeRow('periods', existing._row, rec);
     else appendRow('periods', rec);
-    note(who, paid ? 'MARKED_PAID' : 'MARKED_UNPAID', email, m);
+    note(who, paid ? 'MARKED_PAID' : 'MARKED_UNPAID', email,
+         m + (paid ? ' at ' + (Number(person && person.rate) || 0) : ''));
     return { ok: true, paid: paid };
   } finally {
     lock.releaseLock();
@@ -349,11 +367,15 @@ function dashboard(who, p) {
     var h = Math.round((totals[x.email] || 0) * 100) / 100;
     var per = periods.filter(function (q) { return q.email === x.email && monthKey(q.month) === m; })[0];
     var paid = per ? (per.paid === true || per.paid === 'TRUE') : false;
+    var current = Number(x.rate) || 0;
+    var usedRate = paid && per && per.rate !== '' && per.rate != null
+                 ? Number(per.rate) || 0 : current;
     return {
-      name: x.name, email: x.email, rate: Number(x.rate) || 0, role: x.role,
+      name: x.name, email: x.email, rate: usedRate, currentRate: current, role: x.role,
       active: x.active !== false && x.active !== 'FALSE',
-      hours: h, amount: Math.round(h * (Number(x.rate) || 0) * 100) / 100,
-      paid: paid, paidAt: per && per.paidAt ? String(per.paidAt) : '',
+      hours: h, amount: Math.round(h * usedRate * 100) / 100,
+      paid: paid, paidAt: per && per.paidAt ? fmt(per.paidAt) : '',
+      rateFrozen: paid && usedRate !== current,
       status: paid ? 'PAID' : h > 0 ? 'DUE' : 'NO HOURS'
     };
   });
@@ -366,6 +388,48 @@ function dashboard(who, p) {
            unpaid: unpaid,
            owedHours: Math.round(owedH * 100) / 100,
            owedAmount: Math.round(owedA * 100) / 100 };
+}
+
+/**
+ * Hours per person per month. An administrator gets everybody; anybody else
+ * gets only themselves, so this cannot be used to read round other people.
+ */
+function summary(who, p) {
+  var mine = !isAdmin(who);
+  var people = rows('people').filter(function (x) {
+    return mine ? String(x.email) === who.email : true;
+  });
+  var wanted = {};
+  people.forEach(function (x) { wanted[String(x.email)] = true; });
+
+  var byPerson = {}, monthSet = {};
+  rows('entries').forEach(function (r) {
+    var em = String(r.email);
+    if (!wanted[em]) return;
+    var m = dayKey(r.day).slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(m)) return;
+    monthSet[m] = true;
+    byPerson[em] = byPerson[em] || {};
+    byPerson[em][m] = Math.round(((byPerson[em][m] || 0) + hours(r.in, r.out)) * 100) / 100;
+  });
+
+  var paidSet = {};
+  rows('periods').forEach(function (r) {
+    if (!wanted[String(r.email)]) return;
+    if (r.paid === true || r.paid === 'TRUE')
+      paidSet[String(r.email) + '|' + monthKey(r.month)] = true;
+  });
+
+  var months = Object.keys(monthSet).sort();
+  return {
+    ok: true, mine: mine, months: months,
+    people: people.map(function (x) {
+      return { name: x.name, email: String(x.email), rate: Number(x.rate) || 0,
+               active: x.active !== false && x.active !== 'FALSE',
+               byMonth: byPerson[String(x.email)] || {} };
+    }),
+    paid: paidSet
+  };
 }
 
 function readLogs(who, p) {
