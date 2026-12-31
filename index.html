@@ -426,7 +426,8 @@ function viewPeople() {
           <option value="ADMIN" ${p.role==='ADMIN'?'selected':''}>Admin</option></select></td>
         <td class="n"><input class="t num" type="number" step="0.01" min="0" value="${p.rate}" data-set="rate" data-who="${esc(p.email)}"></td>
         <td><button class="sm" data-act="toggleactive" data-who="${esc(p.email)}" data-on="${p.active}">${p.active?'Active':'Inactive'}</button></td>
-        <td>${p.email === meRec.email ? '<span class="muted small">you</span>'
+        <td>${p.email === meRec.email
+          ? `<button class="sm" data-act="mylink">My link</button>`
           : `<button class="sm" data-act="reissue" data-who="${esc(p.email)}">New link</button>`}</td>
       </tr>`).join('')}</tbody>
     </table></div></div>
@@ -659,11 +660,21 @@ function wire() {
             'Send this to them and nobody else — it is their whole sign-in. Opening it on their ' +
             'own phone or computer keeps them signed in there.');
         }); break; }
+        case 'mylink':
+          showLink('Your own link — for your phone or another browser',
+            inviteLink(cfg.token),
+            'Open this on any device and it signs you in there as the administrator. ' +
+            'It is your whole sign-in, so keep it to yourself; if it ever gets out, ' +
+            'use New link on your own row from a device that is still signed in.');
+          break;
         case 'reissue': run(async () => {
           const r = await api('setPerson', { who, reissue: true });
+          const mine = who === meRec.email;
+          if (mine) { cfg.token = r.token; saveCfg(); }   // keep this browser signed in
           paint();
-          showLink('New link for ' + who, inviteLink(r.token),
-            'Their old link stopped working the moment this was made. Send them this one.');
+          showLink(mine ? 'Your new link' : 'New link for ' + who, inviteLink(r.token),
+            mine ? 'Every other device you were signed in on has been signed out. Use this to get back in.'
+                 : 'Their old link stopped working the moment this was made. Send them this one.');
         }); break;
       }
     };
