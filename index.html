@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Timesheet</title>
+<meta name="claude:search" content="A timesheet and pay tracker. The page is static but the data lives in a private Google Sheet reached through an Apps Script web app, so everyone's hours arrive on one dashboard. Each person signs in with their own invite link and sees only their own month; the administrator sees everyone, sets rates and marks months paid. Also called a time tracker, work hours log, or payroll sheet.">
+<style>
+:root{
+  --bg:#f5f6f8; --surface:#fff; --surface-2:#fafbfc; --fg:#15181c; --muted:#657080;
+  --line:#dde2e8; --line-2:#c5cdd6; --accent:#1f6f8b; --accent-soft:#e3f0f4;
+  --ok:#2c6145; --ok-bg:#e6f2ea; --warn:#8a5a12; --warn-bg:#fdf3e3;
+  --bad:#8d3425; --bad-bg:#fbeae7; --idle:#5a6572; --idle-bg:#eef1f4;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0e1114;--surface:#161a1f;--surface-2:#1b2026;--fg:#e6eaef;--muted:#93a0ae;
+    --line:#252c34;--line-2:#333c46;--accent:#6fb6d2;--accent-soft:#132a33;
+    --ok:#74c79b;--ok-bg:#122319;--warn:#d6a35a;--warn-bg:#271d0e;
+    --bad:#e59382;--bad-bg:#2a1512;--idle:#9aa5b1;--idle-bg:#1d232a;color-scheme:dark;}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+.shell{max-width:1180px;margin:0 auto;padding:18px 13px 56px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.top h1{font-size:1.15rem;margin:0;letter-spacing:-.02em}
+.top .right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.muted{color:var(--muted)} .small{font-size:.8rem}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:14px;flex-wrap:wrap}
+.tab{background:none;border:none;border-bottom:2px solid transparent;border-radius:0;
+  padding:8px 14px;color:var(--muted);font:inherit;font-weight:500;cursor:pointer}
+.tab:hover{color:var(--fg)}
+.tab.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+button{font:inherit;background:var(--surface);color:var(--fg);border:1px solid var(--line-2);
+  border-radius:6px;padding:6px 12px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.primary:hover:not(:disabled){opacity:.9;color:#fff}
+button.sm{font-size:.8rem;padding:4px 9px}
+button.link{background:none;border:none;padding:0;color:var(--accent);font:inherit;
+  font-weight:600;text-decoration:underline;cursor:pointer}
+button.x{background:none;border:none;color:inherit;font-size:1.1rem;line-height:1;padding:0 2px;cursor:pointer}
+input,select{font:inherit;background:var(--surface);color:var(--fg);
+  border:1px solid var(--line-2);border-radius:6px;padding:6px 9px}
+input.t{width:92px;padding:4px 7px;font-family:ui-monospace,Menlo,monospace;font-size:.82rem}
+input.t.num{width:84px;text-align:right}
+input.t::placeholder{color:var(--muted);opacity:.5;letter-spacing:.05em}
+input.note{width:100%;min-width:120px;padding:4px 7px;font-size:.84rem}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:11px}
+.toolbar .sp{flex:1}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:9px;margin-bottom:12px}
+.card-s{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 13px;min-width:0}
+.card-s span{display:block;font-size:.68rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600}
+.card-s b{font-size:1.35rem;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:10px}
+.panel.pad{padding:14px 16px}
+.panel h2{font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:600;margin:0 0 10px}
+.scroll{overflow-x:auto}
+table.grid{border-collapse:collapse;width:100%;font-size:.84rem;min-width:620px}
+table.grid thead th{background:var(--accent);color:#fff;text-align:left;font-size:.68rem;
+  text-transform:uppercase;letter-spacing:.06em;font-weight:600;padding:8px 10px;
+  border-right:1px solid rgba(255,255,255,.18);white-space:nowrap}
+table.grid thead th:last-child{border-right:none}
+table.grid td{padding:5px 10px;border-bottom:1px solid var(--line);border-right:1px solid var(--line);vertical-align:middle}
+table.grid td:last-child{border-right:none}
+table.grid tbody tr:nth-child(even){background:var(--surface-2)}
+table.grid tbody tr:hover{background:var(--accent-soft)}
+table.grid tr.weekend td{background:var(--idle-bg);color:var(--muted)}
+table.grid tr.worked td.hours{font-weight:700;color:var(--accent)}
+table.grid tr.inactive td{color:var(--muted);font-style:italic}
+table.grid tr.total td{background:var(--accent-soft);font-weight:700;border-top:2px solid var(--accent);border-bottom:none}
+.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:.8rem}
+.dow{color:var(--muted);font-size:.78rem;width:46px}
+.detail{color:var(--muted);font-size:.82rem}
+.pill{display:inline-block;font-size:.67rem;font-weight:700;text-transform:uppercase;
+  letter-spacing:.05em;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.pill.paid{background:var(--ok-bg);color:var(--ok)}
+.pill.due{background:var(--warn-bg);color:var(--warn)}
+.pill.none{background:var(--idle-bg);color:var(--idle)}
+.tag{display:inline-block;font-size:.66rem;font-weight:600;letter-spacing:.04em;padding:2px 7px;
+  border-radius:4px;background:var(--idle-bg);color:var(--idle);white-space:nowrap}
+.tag.ok{background:var(--ok-bg);color:var(--ok)}
+.tag.info{background:var(--accent-soft);color:var(--accent)}
+.banner{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;
+  border:1px solid var(--line);border-left-width:3px;border-radius:0 7px 7px 0;
+  padding:9px 13px;margin-bottom:11px;font-size:.86rem}
+.banner.ok{background:var(--ok-bg);border-left-color:var(--ok)}
+.banner.bad{background:var(--bad-bg);border-left-color:var(--bad)}
+.banner.warn{background:var(--warn-bg);border-left-color:var(--warn)}
+.banner.info{background:var(--accent-soft);border-left-color:var(--accent)}
+.rowform{display:flex;gap:8px;flex-wrap:wrap}
+.rowform input{flex:1;min-width:130px}
+.empty{padding:28px;text-align:center;color:var(--muted)}
+.fineprint{font-size:.78rem;color:var(--muted);margin:8px 2px 18px}
+.start{min-height:80vh;display:grid;place-items:center;padding:20px}
+.start .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;
+  padding:26px 28px;width:min(100%,440px);display:flex;flex-direction:column;gap:8px}
+.start h1{margin:0;font-size:1.3rem;letter-spacing:-.02em}
+.start label{font-size:.7rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600;margin-top:4px}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="shell" id="app"></div>
+<script>
+/* ===================================================================
+   Timesheet — the page is static, the data lives in a Google Sheet.
+
+   The page never touches the Sheet. It calls an Apps Script web app
+   deployed as "Execute as: Me", so the script reads and writes the
+   Sheet with the owner's own permission. The Sheet is shared with
+   nobody; people only ever see this page and the web app URL.
+
+   Every call carries a token. Tokens are UUIDs, one per person,
+   handed out in invite links. The web app URL on its own gets you an
+   error and nothing else.
+   =================================================================== */
+
+var CFG = 'timesheet.cfg';
+var cfg = (() => { try { return JSON.parse(localStorage.getItem(CFG) || '{}'); } catch { return {}; } })();
+const saveCfg = () => { try { localStorage.setItem(CFG, JSON.stringify(cfg)); } catch {} };
+
+let tab = 'sheet', month = '', adminFor = '', flash = null, busy = false;
+let meRec = null, cache = {}, linkBox = null;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const money = n => Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const hrs = n => Number(n || 0).toFixed(2);
+const pad = n => String(n).padStart(2, '0');
+const thisMonth = () => { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
+const monthLabel = m => { if (!m) return ''; const [y, mm] = m.split('-');
+  return new Date(+y, +mm - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }); };
+const say = (kind, text) => { flash = { kind, text }; };
+const isAdmin = () => meRec && meRec.role === 'ADMIN';
+
+/* ------------------------------------------------------------- the API */
+
+/**
+ * Calls the web app.
+ *
+ * Two transports, and the choice is made ONCE before any write happens.
+ * That matters: a cross-origin POST the browser refuses to let us read has
+ * still been delivered and run by the server. Falling back to JSONP after
+ * such a POST would run the same write a second time — two people added,
+ * two of everything. So we probe with a harmless read first and then stick
+ * to whichever transport works.
+ *
+ *   post   fetch with Content-Type: text/plain. A simple request, so no
+ *          preflight, which Apps Script could not answer anyway. Needs the
+ *          reply to carry Access-Control-Allow-Origin to be readable.
+ *   jsonp  a <script> tag, which same-origin rules do not apply to.
+ */
+async function api(action, params) {
+  if (!cfg.api) throw new Error('This page is not connected to a Sheet yet.');
+  if (!cfg.mode) await probe();
+  const body = Object.assign({ action }, params || {});
+  if (cfg.token) body.token = cfg.token;
+
+  const data = cfg.mode === 'post' ? await viaPost(body) : await jsonp(body);
+  if (data && data.error) throw new Error(data.error);
+  return data;
+}
+
+/** Decides the transport with a read-only call, so a repeat costs nothing. */
+async function probe() {
+  try {
+    await viaPost({ action: 'ping' });
+    cfg.mode = 'post';
+  } catch {
+    cfg.mode = 'jsonp';
+  }
+  saveCfg();
+}
+
+async function viaPost(body) {
+  const res = await fetch(cfg.api, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(body),
+    redirect: 'follow',
+  });
+  if (!res.ok) throw new Error('The Sheet answered with HTTP ' + res.status + '.');
+  return JSON.parse(await res.text());
+}
+
+/** JSONP: a <script> tag, which same-origin rules do not apply to. */
+function jsonp(body) {
+  return new Promise((resolve, reject) => {
+    const cb = 'tscb' + Math.random().toString(36).slice(2);
+    const q = Object.keys(body)
+      .filter(k => body[k] !== undefined && body[k] !== null)
+      .map(k => encodeURIComponent(k) + '=' + encodeURIComponent(body[k]))
+      .join('&');
+    const s = document.createElement('script');
+    const done = (fn, arg) => { delete window[cb]; s.remove(); clearTimeout(timer); fn(arg); };
+    const timer = setTimeout(
+      () => done(reject, new Error('The Sheet did not answer. Check the web app URL.')), 20000);
+    window[cb] = d => done(resolve, d);
+    s.onerror = () => done(reject, new Error(
+      'Could not reach the web app. Check the URL, and that access is set to Anyone.'));
+    s.src = cfg.api + (cfg.api.includes('?') ? '&' : '?') + q + '&callback=' + cb;
+    document.body.appendChild(s);
+  });
+}
+
+/**
+ * Like run(), but does not repaint when it works. Saving a day must not
+ * rebuild the table: the person has usually moved on to the next box, and a
+ * rebuild would throw away what they are part-way through typing.
+ */
+async function quiet(fn) {
+  busy = true;
+  const flag = document.getElementById('busyflag');
+  if (flag) flag.textContent = 'saving…';
+  try {
+    await fn();
+    busy = false;
+    const f2 = document.getElementById('busyflag');
+    if (f2) f2.textContent = '';
+  } catch (e) {
+    busy = false;
+    say('bad', e.message);
+    paint();
+  }
+}
+
+async function run(fn) {
+  busy = true;
+  const flag = document.getElementById('busyflag');
+  if (flag) flag.textContent = 'working…';
+  try { await fn(); }
+  catch (e) { say('bad', e.message); }
+  finally { busy = false; paint(); }
+}
+
+/* ---------------------------------------------------------- time maths */
+
+function mins(t) {
+  if (!t) return null;
+  let s = String(t).trim().toLowerCase();
+  if (!s || s === 'off' || s === '-') return null;
+  const pm = /p\.?m\.?/.test(s), am = /a\.?m\.?/.test(s);
+  s = s.replace(/[ap]\.?m\.?/g, '').trim();
+  let h, m;
+  if (s.includes(':')) { const p = s.split(':'); h = parseInt(p[0], 10); m = parseInt(p[1], 10); }
+  else if (/^\d{3,4}$/.test(s)) { h = parseInt(s.slice(0, s.length - 2), 10); m = parseInt(s.slice(-2), 10); }
+  else if (/^\d{1,2}$/.test(s)) { h = parseInt(s, 10); m = 0; }
+  else return null;
+  if (!Number.isFinite(h) || !Number.isFinite(m) || m < 0 || m > 59 || h < 0 || h > 23) return null;
+  return (pm && h < 12 ? h + 12 : am && h === 12 ? 0 : h) * 60 + m;
+}
+function hoursBetween(a, b) {
+  const x = mins(a), y = mins(b);
+  if (x === null || y === null) return 0;
+  let d = y - x; if (d < 0) d += 1440;
+  return Math.round((d / 60) * 100) / 100;
+}
+function daysIn(m) {
+  const [y, mm] = m.split('-').map(Number), out = [], last = new Date(y, mm, 0).getDate();
+  for (let d = 1; d <= last; d++) {
+    const date = new Date(y, mm - 1, d), w = date.getDay();
+    out.push({ day: m + '-' + pad(d), dow: date.toLocaleDateString(undefined, { weekday: 'short' }),
+               weekend: w === 0 || w === 6 });
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------- screens */
+
+const banner = (k, t) => `<div class="banner ${k}"><span>${t}</span><button class="x" data-act="dismiss">&times;</button></div>`;
+
+function screenConnect() {
+  return `<div class="start"><div class="card">
+    <h1>Connect this page to your Sheet</h1>
+    <p class="muted small">Paste the web app URL from Apps Script
+      (<strong>Deploy &rsaquo; New deployment &rsaquo; Web app</strong>, with
+      <em>Execute as: Me</em> and <em>Who has access: Anyone</em>).</p>
+    <label>Web app URL</label>
+    <input id="apiurl" placeholder="https://script.google.com/macros/s/.../exec" />
+    <button class="primary" data-act="connect">Connect</button>
+    <p class="fineprint">Only you ever do this. Everyone else gets a link with it already in.</p>
+  </div></div>`;
+}
+
+function screenSetup() {
+  return `<div class="start"><div class="card">
+    <h1>You are the administrator</h1>
+    <p class="muted small">The Sheet is empty, so this sets you up as the one person who can
+      see everybody. It can only be done once.</p>
+    <label>Your name</label><input id="sn" placeholder="Waqas Hussain" />
+    <label>Your email</label><input id="se" type="email" placeholder="you@example.com" />
+    <button class="primary" data-act="dosetup">Create</button>
+  </div></div>`;
+}
+
+function screenNoToken() {
+  return `<div class="start"><div class="card">
+    <h1>You need your own link</h1>
+    <p class="muted small">This timesheet is already set up. Ask the administrator to send you
+      your invite link — opening it signs you in on this device and keeps you signed in.</p>
+    <label>Or paste it here</label>
+    <input id="pastelink" placeholder="https://.../#t=..." />
+    <button class="primary" data-act="uselink">Open it</button>
+  </div></div>`;
+}
+
+function shell(inner) {
+  const tabs = [['sheet', adminFor ? 'Timesheet' : 'My timesheet']];
+  if (isAdmin()) tabs.push(['dash', 'Dashboard'], ['people', 'People'], ['logs', 'Logs']);
+  if (!tabs.some(t => t[0] === tab)) tab = 'sheet';
+  return `
+    <div class="top">
+      <h1>Timesheet</h1>
+      <div class="right">
+        <span class="tag" id="busyflag">${busy ? 'working…' : ''}</span>
+        <span class="muted small">${esc(meRec.name)}</span>
+        <span class="tag ${isAdmin() ? 'info' : ''}">${esc(meRec.role)}</span>
+        <button class="sm" data-act="signout">Sign out</button>
+      </div>
+    </div>
+    <nav class="tabs">${tabs.map(([id, l]) =>
+      `<button class="tab ${tab === id ? 'on' : ''}" data-tab="${id}">${l}</button>`).join('')}</nav>
+    ${flash ? banner(flash.kind, flash.text) : ''}
+    ${inner}`;
+}
+
+function monthSelect(months) {
+  const list = (months && months.length ? months : [month]);
+  return `<select data-act="month">${list.map(m =>
+    `<option value="${m}" ${m === month ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select>`;
+}
+
+function viewSheet() {
+  const d = cache.month;
+  if (!d) return '<div class="empty">Loading…</div>';
+  const locked = d.paid && !isAdmin();
+  let total = 0;
+  const rows = daysIn(month).map(x => {
+    const e = d.days[x.day] || { in: '', out: '', note: '' };
+    const h = hoursBetween(e.in, e.out); total += h;
+    return `<tr class="${x.weekend ? 'weekend' : ''} ${h > 0 ? 'worked' : ''}">
+      <td class="dow">${x.dow}</td><td class="mono">${x.day}</td>
+      <td><input class="t" value="${esc(e.in)}"  placeholder="--:--" ${locked?'disabled':''} data-edit="in"   data-day="${x.day}"></td>
+      <td><input class="t" value="${esc(e.out)}" placeholder="--:--" ${locked?'disabled':''} data-edit="out"  data-day="${x.day}"></td>
+      <td class="n hours">${h > 0 ? hrs(h) : ''}</td>
+      <td><input class="note" value="${esc(e.note)}" ${locked?'disabled':''} data-edit="note" data-day="${x.day}"></td>
+    </tr>`;
+  }).join('');
+  total = Math.round(total * 100) / 100;
+  const amount = total * (d.who.rate || 0);
+
+  return `
+    <div class="toolbar">${monthSelect(d.months)}<strong>${esc(d.who.name)}</strong>
+      ${d.paid ? '<span class="pill paid">Paid</span>' : ''}<div class="sp"></div>
+      ${adminFor ? '<button class="sm" data-act="backtomine">Back to mine</button>' : ''}
+      <button class="sm" data-act="reload">Refresh</button></div>
+    <div class="cards">
+      <div class="card-s"><span>Hours</span><b id="sum-hours">${hrs(total)}</b></div>
+      <div class="card-s"><span>Rate</span><b>${money(d.who.rate)}</b></div>
+      <div class="card-s"><span>Amount</span><b id="sum-amount">${money(amount)}</b></div>
+      <div class="card-s"><span>Status</span><b style="color:var(--${d.paid?'ok':'warn'})">${d.paid?'Paid':'Unpaid'}</b></div>
+    </div>
+    ${locked ? banner('warn', monthLabel(month) + ' is marked paid, so it is read-only. An administrator can reopen it.') : ''}
+    <div class="panel"><div class="scroll"><table class="grid">
+      <thead><tr><th>Day</th><th>Date</th><th>In</th><th>Out</th><th class="n">Hours</th><th>Note</th></tr></thead>
+      <tbody>${rows}<tr class="total"><td colspan="4">Total — ${monthLabel(month)}</td>
+        <td class="n" id="tot-hours">${hrs(total)}</td><td id="tot-amount">${money(amount)}</td></tr></tbody>
+    </table></div></div>
+    <p class="fineprint">Enter times as 09:00 or 9:00 AM. An out time earlier than the in time
+      counts as a night shift. Each change is saved to the Sheet as you leave the box.</p>`;
+}
+
+function viewDash() {
+  const d = cache.dash;
+  if (!d) return '<div class="empty">Loading…</div>';
+  return `
+    <div class="toolbar">${monthSelect(d.months)}<div class="sp"></div>
+      <button class="sm" data-act="csv">Download CSV</button>
+      <button class="sm" data-act="reload">Refresh</button></div>
+    <div class="cards">
+      <div class="card-s"><span>Active people</span><b>${d.activeResources}</b></div>
+      <div class="card-s"><span>Unpaid</span><b style="color:var(--warn)">${d.unpaid}</b></div>
+      <div class="card-s"><span>Hours unpaid</span><b>${hrs(d.owedHours)}</b></div>
+      <div class="card-s"><span>Amount owed</span><b>${money(d.owedAmount)}</b></div>
+    </div>
+    <div class="panel"><div class="scroll"><table class="grid">
+      <thead><tr><th>Person</th><th>Email</th><th class="n">Rate</th><th class="n">Hours</th>
+        <th class="n">Amount</th><th>Status</th><th>Paid on</th><th>Action</th></tr></thead>
+      <tbody>${d.rows.map(r => `<tr class="${r.active?'':'inactive'}">
+        <td><button class="link" data-act="open" data-who="${esc(r.email)}">${esc(r.name)}</button></td>
+        <td class="mono">${esc(r.email)}</td><td class="n">${money(r.rate)}</td>
+        <td class="n">${hrs(r.hours)}</td><td class="n">${money(r.amount)}</td>
+        <td><span class="pill ${r.paid?'paid':r.hours>0?'due':'none'}">${r.status}</span></td>
+        <td class="mono small">${esc(r.paidAt) || '—'}</td>
+        <td><button class="sm" data-act="togglepaid" data-who="${esc(r.email)}" data-paid="${r.paid}"
+          ${r.hours <= 0 && !r.paid ? 'disabled' : ''}>${r.paid ? 'Mark unpaid' : 'Mark paid'}</button></td>
+      </tr>`).join('')}
+      <tr class="total"><td colspan="3">Total — unpaid</td><td class="n">${hrs(d.owedHours)}</td>
+        <td class="n">${money(d.owedAmount)}</td><td colspan="3"></td></tr></tbody>
+    </table></div></div>
+    <p class="fineprint">Live from the Sheet. Everyone's hours arrive here as they type them.</p>`;
+}
+
+function viewPeople() {
+  const list = cache.people;
+  if (!list) return '<div class="empty">Loading…</div>';
+  return `
+    <div class="panel pad"><h2>Add a person</h2>
+      <div class="rowform">
+        <input id="pn" placeholder="Full name"><input id="pe" type="email" placeholder="email@example.com">
+        <input id="pr" type="number" step="0.01" min="0" placeholder="Rate">
+        <select id="pl"><option value="RESOURCE">Resource</option><option value="ADMIN">Admin</option></select>
+        <button class="primary" data-act="addperson">Add</button>
+      </div>
+      <p class="fineprint" style="margin-bottom:0">You get their invite link the moment they are added.</p>
+    </div>
+    <div class="panel"><div class="scroll"><table class="grid">
+      <thead><tr><th>Name</th><th>Email</th><th>Role</th><th class="n">Rate</th><th>Active</th><th>Link</th></tr></thead>
+      <tbody>${list.map(p => `<tr class="${p.active?'':'inactive'}">
+        <td>${esc(p.name)}</td><td class="mono">${esc(p.email)}</td>
+        <td><select data-set="role" data-who="${esc(p.email)}">
+          <option value="RESOURCE" ${p.role==='RESOURCE'?'selected':''}>Resource</option>
+          <option value="ADMIN" ${p.role==='ADMIN'?'selected':''}>Admin</option></select></td>
+        <td class="n"><input class="t num" type="number" step="0.01" min="0" value="${p.rate}" data-set="rate" data-who="${esc(p.email)}"></td>
+        <td><button class="sm" data-act="toggleactive" data-who="${esc(p.email)}" data-on="${p.active}">${p.active?'Active':'Inactive'}</button></td>
+        <td>${p.email === meRec.email ? '<span class="muted small">you</span>'
+          : `<button class="sm" data-act="reissue" data-who="${esc(p.email)}">New link</button>`}</td>
+      </tr>`).join('')}</tbody>
+    </table></div></div>
+    ${linkBoxHtml()}
+    <p class="fineprint">An invite link is the whole of someone's sign-in, so send it to them and
+      nobody else. <strong>New link</strong> issues a fresh one and kills the old one — use it if a
+      link goes astray or somebody leaves.</p>`;
+}
+
+function viewLogs() {
+  const rows = cache.logs;
+  const q = (document.getElementById('q') || {}).value || '';
+  return `
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="Search…" value="${esc(q)}" style="min-width:280px">
+      <div class="sp"></div><button class="sm" data-act="reload">Refresh</button></div>
+    <div class="panel"><div class="scroll"><table class="grid">
+      <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+      <tbody>${!rows ? '<tr><td colspan="5"><div class="empty">Loading…</div></td></tr>'
+        : rows.length ? rows.map(r => `<tr>
+        <td class="mono small">${esc(r.at)}</td><td class="small">${esc(r.who)}</td>
+        <td><span class="tag ${/PAID/.test(r.action)?'ok':/ADDED|SETUP/.test(r.action)?'info':''}">${esc(r.action)}</span></td>
+        <td class="small">${esc(r.target)}</td><td class="detail">${esc(r.detail)}</td></tr>`).join('')
+        : '<tr><td colspan="5"><div class="empty">Nothing matches.</div></td></tr>'}</tbody>
+    </table></div></div>
+    <p class="fineprint">Kept in the Sheet, appended only. Every sign-in link issued, time change,
+      rate change and payment is here with who did it.</p>`;
+}
+
+/* --------------------------------------------------------------- paint */
+
+function paint() {
+  const app = document.getElementById('app');
+  const note = flash ? banner(flash.kind, flash.text) : '';
+  if (!cfg.api)   { app.innerHTML = note + screenConnect(); flash = null; return wire(); }
+  if (!cfg.token) { app.innerHTML = note + (cache.ready === false ? screenSetup() : screenNoToken());
+                    flash = null; return wire(); }
+  if (!meRec)     { app.innerHTML = note + '<div class="empty">Loading…</div>'; flash = null; return wire(); }
+  app.innerHTML = shell(
+    tab === 'sheet'  ? viewSheet()  :
+    tab === 'dash'   ? viewDash()   :
+    tab === 'people' ? viewPeople() : viewLogs());
+  flash = null;
+  wire();
+}
+
+/* -------------------------------------------------------------- loading */
+
+async function loadTab() {
+  if (tab === 'sheet') {
+    cache.month = await api('month', { month, who: adminFor || undefined });
+    if (!month && cache.month.month) month = cache.month.month;
+  } else if (tab === 'dash')   cache.dash = await api('dashboard', { month });
+  else if (tab === 'people')   cache.people = (await api('people')).people;
+  else if (tab === 'logs')     cache.logs = (await api('logs', { q: cache.logQ || '', limit: 300 })).rows;
+}
+
+const go = () => run(loadTab);
+
+/* --------------------------------------------------------------- links */
+
+const pageUrl = () => location.origin + location.pathname;
+const inviteLink = token => pageUrl() + '#t=' + token + '&a=' + btoa(cfg.api);
+
+/** Records a link to show. paint() draws it, so a repaint cannot wipe it. */
+function showLink(heading, url, note) {
+  linkBox = { heading, url, note };
+  paint();
+  const box = document.getElementById('copybox');
+  if (box) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function linkBoxHtml() {
+  if (!linkBox) return '<div class="panel pad hide" id="copybox"></div>';
+  return `<div class="panel pad" id="copybox">
+    <h2>${esc(linkBox.heading)}</h2>
+    <p class="small muted">${esc(linkBox.note)}</p>
+    <textarea id="copytext" rows="3" readonly style="width:100%;font-family:ui-monospace,Menlo,monospace;
+      font-size:.76rem;border:1px solid var(--line-2);border-radius:6px;padding:8px;
+      background:var(--surface);color:var(--fg);word-break:break-all">${esc(linkBox.url)}</textarea>
+    <div class="rowform" style="margin-top:8px">
+      <button class="primary" data-act="docopy">Copy link</button>
+      <button data-act="hidecopy">Close</button>
+    </div></div>`;
+}
+
+function csv() {
+  const d = cache.dash; if (!d) return;
+  const lines = [['Person','Email','Month','Rate','Hours','Amount','Status','Paid on'].join(',')];
+  d.rows.forEach(r => lines.push([r.name, r.email, month, r.rate, hrs(r.hours), hrs(r.amount), r.status, r.paidAt]
+    .map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')));
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'timesheet-' + month + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+/* -------------------------------------------------------------- wiring */
+
+function wire() {
+  const app = document.getElementById('app');
+
+  app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
+    tab = b.dataset.tab; if (tab !== 'sheet') adminFor = ''; paint(); go();
+  });
+
+  app.querySelectorAll('[data-edit]').forEach(inp => {
+    inp.onfocus = () => { inp.dataset.before = inp.value; };
+    inp.oninput = () => {
+      const row = inp.closest('tr'), day = inp.dataset.day;
+      const get = f => (row.querySelector(`[data-edit="${f}"]`) || {}).value || '';
+      const h = hoursBetween(get('in'), get('out'));
+      const cell = row.querySelector('td.hours');
+      if (cell) cell.textContent = h > 0 ? hrs(h) : '';
+      row.classList.toggle('worked', h > 0);
+      let total = 0;
+      app.querySelectorAll('td.hours').forEach(c => total += parseFloat(c.textContent) || 0);
+      total = Math.round(total * 100) / 100;
+      const rate = (cache.month && cache.month.who.rate) || 0;
+      const sh = document.getElementById('sum-hours'), sa = document.getElementById('sum-amount');
+      const th = document.getElementById('tot-hours'), ta = document.getElementById('tot-amount');
+      if (sh) sh.textContent = hrs(total); if (th) th.textContent = hrs(total);
+      if (sa) sa.textContent = money(total * rate); if (ta) ta.textContent = money(total * rate);
+    };
+    inp.onblur = () => {
+      if (inp.value === inp.dataset.before) return;
+      const row = inp.closest('tr'), day = inp.dataset.day;
+      const get = f => (row.querySelector(`[data-edit="${f}"]`) || {}).value || '';
+      const snapshot = { in: get('in'), out: get('out'), note: get('note') };
+      quiet(async () => {
+        await api('save', Object.assign({ day, who: adminFor || undefined }, snapshot));
+        cache.month.days[day] = snapshot;
+        inp.dataset.before = inp.value;
+      });
+    };
+  });
+
+  app.querySelectorAll('[data-set]').forEach(el => el.onchange = () => {
+    const p = { who: el.dataset.who };
+    p[el.dataset.set] = el.value;
+    quiet(async () => {
+      await api('setPerson', p);
+      cache.people = (await api('people')).people;
+    });
+  });
+
+  const q = document.getElementById('q');
+  if (q) {
+    q.oninput = () => { cache.logQ = q.value; clearTimeout(q._t);
+      q._t = setTimeout(() => run(async () => {
+        cache.logs = (await api('logs', { q: cache.logQ, limit: 300 })).rows; }), 350); };
+    q.focus(); q.setSelectionRange(q.value.length, q.value.length);
+  }
+
+  app.querySelectorAll('[data-act]').forEach(el => {
+    const act = el.dataset.act;
+    if (act === 'month') { el.onchange = () => { month = el.value; go(); }; return; }
+    el.onclick = () => {
+      const who = el.dataset.who;
+      switch (act) {
+        case 'dismiss': flash = null; paint(); break;
+        case 'hidecopy': linkBox = null; paint(); break;
+        case 'docopy': {
+          const ta = document.getElementById('copytext');
+          ta.select();
+          navigator.clipboard.writeText(linkBox.url).then(
+            () => { el.textContent = 'Copied'; },
+            () => { el.textContent = 'Press Ctrl+C'; });
+          break;
+        }
+        case 'reload': go(); break;
+        case 'connect': {
+          const url = document.getElementById('apiurl').value.trim();
+          run(async () => {
+          if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/.test(url)
+              && !/^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url))
+            throw new Error('That is not an Apps Script web app URL. It ends in /exec.');
+          cfg.api = url; saveCfg();
+          const p = await api('ping');
+          cache.ready = p.ready;
+          say('ok', p.ready ? 'Connected. Now open your own invite link, or set up if you have not.'
+                            : 'Connected to an empty Sheet.');
+        }); break; }
+        case 'dosetup': {
+          const nm = document.getElementById('sn').value.trim();
+          const em = document.getElementById('se').value.trim();
+          run(async () => {
+          if (!nm) throw new Error('Your name, please.');
+          const r = await api('setup', { name: nm, email: em });
+          cfg.token = r.token; saveCfg();
+          meRec = await api('me').then(x => x.me);
+          month = thisMonth(); tab = 'dash';
+          say('ok', 'You are set up. Add your people on the People tab.');
+          await loadTab();
+        }); break; }
+        case 'uselink': {
+          const v = document.getElementById('pastelink').value.trim();
+          const m = v.match(/#t=([^&]+)(?:&a=(.+))?/);
+          if (!m) { say('bad', 'That does not look like an invite link.'); paint(); break; }
+          location.hash = '#t=' + m[1] + (m[2] ? '&a=' + m[2] : '');
+          location.reload();
+          break;
+        }
+        case 'signout':
+          cfg.token = ''; saveCfg(); meRec = null; cache = {}; adminFor = ''; tab = 'sheet'; paint();
+          break;
+        case 'open': adminFor = who; tab = 'sheet'; paint(); go(); break;
+        case 'backtomine': adminFor = ''; paint(); go(); break;
+        case 'csv': csv(); break;
+        case 'togglepaid': run(async () => {
+          await api('paid', { who, month, paid: el.dataset.paid !== 'true' });
+          cache.dash = await api('dashboard', { month });
+          say('ok', 'Updated.');
+        }); break;
+        case 'toggleactive': run(async () => {
+          await api('setPerson', { who, active: el.dataset.on !== 'true' });
+          cache.people = (await api('people')).people;
+        }); break;
+        case 'addperson': {
+          const np = { name: document.getElementById('pn').value.trim(),
+                       email: document.getElementById('pe').value.trim(),
+                       rate: document.getElementById('pr').value || 0,
+                       role: document.getElementById('pl').value };
+          run(async () => {
+          if (!np.name) throw new Error('A name, please.');
+          const r = await api('addPerson', np);
+          cache.people = (await api('people')).people;
+          paint();
+          showLink(`Invite link for ${r.name}`, inviteLink(r.token),
+            'Send this to them and nobody else — it is their whole sign-in. Opening it on their ' +
+            'own phone or computer keeps them signed in there.');
+        }); break; }
+        case 'reissue': run(async () => {
+          const r = await api('setPerson', { who, reissue: true });
+          paint();
+          showLink('New link for ' + who, inviteLink(r.token),
+            'Their old link stopped working the moment this was made. Send them this one.');
+        }); break;
+      }
+    };
+  });
+}
+
+/* ------------------------------------------------------------- start up */
+
+function takeHash() {
+  const m = (location.hash || '').match(/^#t=([^&]+)(?:&a=(.+))?$/);
+  if (!m) return false;
+  history.replaceState(null, '', pageUrl());
+  cfg.token = decodeURIComponent(m[1]);
+  if (m[2]) { try { cfg.api = atob(decodeURIComponent(m[2])); } catch {} }
+  saveCfg();
+  return true;
+}
+
+addEventListener('hashchange', () => { if (takeHash()) boot(); });
+
+async function boot() {
+  cache = {};
+  if (!cfg.api) return paint();
+  if (!cfg.token) {
+    await run(async () => { cache.ready = (await api('ping')).ready; });
+    return paint();
+  }
+  await run(async () => {
+    meRec = (await api('me')).me;
+    if (!month) month = thisMonth();
+    await loadTab();
+  });
+  if (!meRec) { cfg.token = ''; saveCfg(); }
+  paint();
+}
+
+takeHash();
+boot();
+
+</script>
+</body>
+</html>
