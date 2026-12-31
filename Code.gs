@@ -90,6 +90,9 @@ function tab(name) {
     sh.appendRow(SHEETS[name]);
     sh.setFrozenRows(1);
     sh.getRange(1, 1, 1, SHEETS[name].length).setFontWeight('bold');
+    // stop Sheets turning 2026-12-01 into a date and 09:00 into a time
+    if (name === 'entries') sh.getRange('B:E').setNumberFormat('@');
+    if (name === 'periods') sh.getRange('B:B').setNumberFormat('@');
   }
   return sh;
 }
@@ -184,15 +187,15 @@ function getMonth(who, p) {
   if (!target) throw new Error('No such person.');
 
   var mine = rows('entries').filter(function (r) {
-    return r.email === email && String(r.day).indexOf(m) === 0;
+    return r.email === email && dayKey(r.day).indexOf(m) === 0;
   });
   var days = {};
   mine.forEach(function (r) {
-    days[String(r.day)] = { in: String(r.in || ''), out: String(r.out || ''), note: String(r.note || '') };
+    days[dayKey(r.day)] = { in: timeKey(r.in), out: timeKey(r.out), note: String(r.note == null ? '' : r.note) };
   });
 
   var per = rows('periods').filter(function (r) {
-    return r.email === email && r.month === m;
+    return r.email === email && monthKey(r.month) === m;
   })[0] || { paid: false, paidAt: '' };
 
   return { ok: true, who: publicPerson(target), month: m, days: days,
@@ -203,8 +206,8 @@ function getMonth(who, p) {
 
 function knownMonths() {
   var seen = {};
-  rows('entries').forEach(function (r) { seen[String(r.day).slice(0, 7)] = 1; });
-  rows('periods').forEach(function (r) { seen[String(r.month)] = 1; });
+  rows('entries').forEach(function (r) { seen[dayKey(r.day).slice(0, 7)] = 1; });
+  rows('periods').forEach(function (r) { seen[monthKey(r.month)] = 1; });
   var now = new Date();
   seen[now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2)] = 1;
   return Object.keys(seen).filter(function (m) { return /^\d{4}-\d{2}$/.test(m); }).sort().reverse();
@@ -222,12 +225,12 @@ function saveEntry(who, p) {
     if (email !== who.email && !isAdmin(who)) throw new Error('That is not your timesheet.');
 
     var m = day.slice(0, 7);
-    var per = rows('periods').filter(function (r) { return r.email === email && r.month === m; })[0];
+    var per = rows('periods').filter(function (r) { return r.email === email && monthKey(r.month) === m; })[0];
     if (per && (per.paid === true || per.paid === 'TRUE') && !isAdmin(who))
       throw new Error(m + ' has been marked paid and can no longer be edited.');
 
     var all = rows('entries');
-    var existing = all.filter(function (r) { return r.email === email && String(r.day) === day; })[0];
+    var existing = all.filter(function (r) { return r.email === email && dayKey(r.day) === day; })[0];
     var before = existing ? hours(existing.in, existing.out) : 0;
     var rec = { email: email, day: day, in: p.in || '', out: p.out || '',
                 note: p.note || '', updatedAt: new Date() };
@@ -255,7 +258,7 @@ function setPaid(who, p) {
     var email = String(p.who || ''), m = String(p.month || '');
     var paid = p.paid === true || p.paid === 'true';
     var all = rows('periods');
-    var existing = all.filter(function (r) { return r.email === email && r.month === m; })[0];
+    var existing = all.filter(function (r) { return r.email === email && monthKey(r.month) === m; })[0];
     var rec = { email: email, month: m, paid: paid, paidAt: paid ? new Date() : '' };
     if (existing) writeRow('periods', existing._row, rec);
     else appendRow('periods', rec);
@@ -338,13 +341,13 @@ function dashboard(who, p) {
 
   var totals = {};
   rows('entries').forEach(function (r) {
-    if (String(r.day).indexOf(m) !== 0) return;
+    if (dayKey(r.day).indexOf(m) !== 0) return;
     totals[r.email] = (totals[r.email] || 0) + hours(r.in, r.out);
   });
 
   var out = people.map(function (x) {
     var h = Math.round((totals[x.email] || 0) * 100) / 100;
-    var per = periods.filter(function (q) { return q.email === x.email && q.month === m; })[0];
+    var per = periods.filter(function (q) { return q.email === x.email && monthKey(q.month) === m; })[0];
     var paid = per ? (per.paid === true || per.paid === 'TRUE') : false;
     return {
       name: x.name, email: x.email, rate: Number(x.rate) || 0, role: x.role,
@@ -376,6 +379,32 @@ function readLogs(who, p) {
     return { at: fmt(r.at), who: String(r.who), action: String(r.action),
              target: String(r.target), detail: String(r.detail) };
   });
+}
+
+/* ------------------------------------------------- reading cells back
+
+   Sheets coerces what it thinks are dates and times: the text 2026-12-01
+   is stored as a Date, 09:00 as a time. Read back raw, those no longer
+   match the strings they were written as, so every lookup silently misses.
+   Everything that comes out of a cell goes through these.
+   ------------------------------------------------------------------ */
+
+function dayKey(v) {
+  if (Object.prototype.toString.call(v) === '[object Date]')
+    return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  return String(v == null ? '' : v).trim();
+}
+
+function monthKey(v) {
+  if (Object.prototype.toString.call(v) === '[object Date]')
+    return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM');
+  return String(v == null ? '' : v).trim();
+}
+
+function timeKey(v) {
+  if (Object.prototype.toString.call(v) === '[object Date]')
+    return Utilities.formatDate(v, Session.getScriptTimeZone(), 'HH:mm');
+  return String(v == null ? '' : v).trim();
 }
 
 /* ---------------------------------------------------------------- maths */
@@ -415,7 +444,7 @@ function hours(a, b) {
 function monthHours(email, m) {
   var total = 0;
   rows('entries').forEach(function (r) {
-    if (r.email === email && String(r.day).indexOf(m) === 0) total += hours(r.in, r.out);
+    if (r.email === email && dayKey(r.day).indexOf(m) === 0) total += hours(r.in, r.out);
   });
   return Math.round(total * 100) / 100;
 }
