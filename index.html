@@ -139,6 +139,15 @@ table.grid tr.total td{background:var(--accent-soft);font-weight:700;border-top:
 .viz-key{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;color:var(--muted)}
 .viz-key i{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
 .viz-key b{color:var(--fg);font-variant-numeric:tabular-nums}
+
+.viz-pie-wrap{display:flex;gap:22px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.viz-pie{width:260px;max-width:260px;height:260px;flex:none}
+.viz-pie-side{flex:1;min-width:220px}
+.viz-pie-total{margin-bottom:10px}
+.viz-pie-total span{display:block;font-size:.68rem;text-transform:uppercase;letter-spacing:.07em;
+  color:var(--muted);font-weight:600}
+.viz-pie-total b{font-size:1.35rem;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.viz-pie-wrap .viz-legend{flex-direction:column;gap:7px;margin:0}
 </style>
 </head>
 <body>
@@ -500,6 +509,7 @@ function viewLogs() {
 
 
 
+
 /* =================================================================== charts
 
    Two forms, both magnitude, so both are bars; one series each, so no
@@ -647,6 +657,64 @@ function shareParts(items) {
   return keep;
 }
 
+
+/** A pie. Slices from 12 o'clock, largest first, with a 2px surface gap. */
+function chartPie(items, month) {
+  const parts = shareParts(items);
+  const total = parts.reduce((t, p) => t + p.hours, 0);
+  if (!total) return `<div class="empty">Nobody has hours in ${monthLabel(month)}.</div>`;
+
+  const S = 260, cx = S / 2, cy = S / 2, R = 104;
+  let a0 = -Math.PI / 2;                      // start at the top
+  const pt = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+
+  const slices = parts.map(p => {
+    const frac = p.hours / total;
+    const a1 = a0 + frac * Math.PI * 2;
+    const pct = Math.round(frac * 1000) / 10;
+    const mid = (a0 + a1) / 2;
+    const seg = { ...p, a0, a1, frac, pct, mid };
+    a0 = a1;
+    return seg;
+  });
+
+  const paths = slices.map(s => {
+    const fill = s.slot === 0 ? 'var(--viz-other)' : `var(--viz-s${s.slot})`;
+    const ink  = s.slot === 0 ? 'var(--viz-other-ink)' : VIZ_INK[s.slot];
+    let d;
+    if (s.frac >= 0.9999) {                   // one person has the whole month
+      d = `M${cx} ${cy - R}A${R} ${R} 0 1 1 ${cx - 0.01} ${cy - R}Z`;
+    } else {
+      const [x0, y0] = pt(R, s.a0), [x1, y1] = pt(R, s.a1);
+      d = `M${cx} ${cy}L${x0} ${y0}A${R} ${R} 0 ${s.frac > 0.5 ? 1 : 0} 1 ${x1} ${y1}Z`;
+    }
+    // label inside the slice, only where it comfortably fits
+    const [lx, ly] = pt(R * 0.62, s.mid);
+    const label = s.frac >= 0.07
+      ? `<text class="viz-share" x="${lx}" y="${ly + 4}" text-anchor="middle" fill="${ink}">${s.pct}%</text>`
+      : '';
+    return `<g class="viz-bar" data-tip="${esc(s.name)} — ${hrs(s.hours)} h · ${s.pct}% of ${monthLabel(month)}">
+      <path d="${d}" fill="${fill}" stroke="var(--surface)" stroke-width="2"></path>
+      ${label}</g>`;
+  }).join('');
+
+  const legend = `<div class="viz-legend">${slices.map(s => `
+    <span class="viz-key"><i style="background:${s.slot === 0 ? 'var(--viz-other)' : `var(--viz-s${s.slot})`}"></i>${esc(s.name)}
+      <b>${hrs(s.hours)} h</b></span>`).join('')}</div>`;
+
+  return `
+    <div class="viz-pie-wrap">
+      <svg class="viz viz-pie" viewBox="0 0 ${S} ${S}" role="img"
+        aria-label="Share of ${monthLabel(month)} hours: ${slices.map(s => `${s.name} ${s.pct} percent`).join(', ')}">
+        ${paths}</svg>
+      <div class="viz-pie-side">
+        <div class="viz-pie-total"><span>Total hours</span><b>${hrs(total)}</b></div>
+        ${legend}
+      </div>
+    </div>
+    ${tableView(['Person', 'Hours', 'Share'], slices.map(s => [s.name, hrs(s.hours), s.pct + '%']))}`;
+}
+
 function chartShare(items, month) {
   const parts = shareParts(items);
   const total = parts.reduce((t, p) => t + p.hours, 0);
@@ -717,7 +785,7 @@ function viewCharts() {
     <div class="panel pad">
       <h2>Share of ${monthLabel(month)}</h2>
       <p class="small muted">Who the month's hours went to, as a proportion of the whole.</p>
-      ${chartShare(items, month)}
+      ${chartPie(items, month)}
     </div>`;
 
   const byPerson = `
