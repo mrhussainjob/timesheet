@@ -148,6 +148,14 @@ table.grid tr.total td{background:var(--accent-soft);font-weight:700;border-top:
   color:var(--muted);font-weight:600}
 .viz-pie-total b{font-size:1.35rem;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .viz-pie-wrap .viz-legend{flex-direction:column;gap:7px;margin:0}
+
+.adjrow td{background:var(--surface-2);padding:0}
+.adjbox{padding:14px 16px}
+.adjbox h2{font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);
+  font-weight:600;margin:0 0 10px}
+table.grid.mini{min-width:0;max-width:460px;font-size:.82rem}
+table.grid.mini td{border-right:none}
+.start .rowform button{flex:1}
 </style>
 </head>
 <body>
@@ -172,6 +180,7 @@ const saveCfg = () => { try { localStorage.setItem(CFG, JSON.stringify(cfg)); } 
 
 let tab = 'sheet', month = '', adminFor = '', flash = null, busy = false;
 let meRec = null, cache = {}, linkBox = null;
+let signinMode = 'password', needPassword = false, adjustFor = '';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const money = n => Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -344,13 +353,48 @@ function screenSetup() {
 }
 
 function screenNoToken() {
-  return `<div class="start"><div class="card">
-    <h1>You need your own link</h1>
-    <p class="muted small">This timesheet is already set up. Ask the administrator to send you
-      your invite link — opening it signs you in on this device and keeps you signed in.</p>
-    <label>Or paste it here</label>
-    <input id="pastelink" placeholder="https://.../#t=..." />
+  if (signinMode === 'forgot') return `<div class="start"><div class="card">
+    <h1>Send me a password</h1>
+    <p class="muted small">We will email a temporary password to the address your
+      administrator registered. It works for one hour.</p>
+    <label>Your email</label><input id="fgmail" type="email" placeholder="you@example.com" />
+    <button class="primary" data-act="doforgot">Email it to me</button>
+    <button data-act="mode-password">Back to sign in</button>
+  </div></div>`;
+
+  if (signinMode === 'link') return `<div class="start"><div class="card">
+    <h1>Paste your invite link</h1>
+    <p class="muted small">The one your administrator sent you.</p>
+    <label>Link</label><input id="pastelink" placeholder="https://.../#t=..." />
     <button class="primary" data-act="uselink">Open it</button>
+    <button data-act="mode-password">Back to sign in</button>
+  </div></div>`;
+
+  return `<div class="start"><div class="card">
+    <h1>Sign in</h1>
+    <p class="muted small">Use the email address your administrator registered,
+      or open the invite link they sent you.</p>
+    <label>Email</label><input id="liEmail" type="email" placeholder="you@example.com" />
+    <label>Password</label><input id="liPass" type="password" placeholder="Your password" />
+    <button class="primary" data-act="dologin">Sign in</button>
+    <div class="rowform" style="margin-top:6px">
+      <button data-act="mode-forgot">Forgot password</button>
+      <button data-act="mode-link">I have an invite link</button>
+    </div>
+  </div></div>`;
+}
+
+/** Shown when somebody arrives on a temporary password, or has none yet. */
+function screenChoosePassword() {
+  return `<div class="start"><div class="card">
+    <h1>Choose a password</h1>
+    <p class="muted small">${meRec && meRec.mustChange
+      ? 'You signed in with a temporary password, so pick your own now.'
+      : 'Set one and you can sign in with your email address from any browser.'}</p>
+    <label>New password</label><input id="pw1" type="password" placeholder="At least 8 characters" />
+    <label>Again</label><input id="pw2" type="password" placeholder="The same again" />
+    <button class="primary" data-act="savepw">Save it</button>
+    ${meRec && meRec.mustChange ? '' : '<button data-act="skippw">Not now</button>'}
   </div></div>`;
 }
 
@@ -413,6 +457,13 @@ function viewSheet() {
       <div class="card-s"><span>Status</span><b style="color:var(--${d.paid?'ok':'warn'})">${d.paid?'Paid':'Unpaid'}</b></div>
     </div>
     ${locked ? banner('warn', monthLabel(month) + ' is marked paid, so it is read-only. An administrator can reopen it.') : ''}
+    ${(d.adjust && d.adjust.length) ? `<div class="panel pad">
+      <h2>Extra lines on this month's pay</h2>
+      <table class="grid mini"><tbody>${d.adjust.map(l => `
+        <tr><td>${esc(l.label)}</td><td class="n">${l.amount > 0 ? '+' : ''}${money(l.amount)}</td></tr>`).join('')}
+        <tr class="total"><td>Final pay</td><td class="n">${money(amount +
+          d.adjust.reduce((t, l) => t + l.amount, 0))}</td></tr></tbody></table>
+    </div>` : ''}
     <div class="panel"><div class="scroll"><table class="grid">
       <thead><tr><th>Day</th><th>Date</th><th>In</th><th>Out</th><th class="n">Hours</th><th>Note</th></tr></thead>
       <tbody>${rows}<tr class="total"><td colspan="4">Total — ${monthLabel(month)}</td>
@@ -436,21 +487,46 @@ function viewDash() {
       <div class="card-s"><span>Amount owed</span><b>${money(d.owedAmount)}</b></div>
     </div>
     <div class="panel"><div class="scroll"><table class="grid">
-      <thead><tr><th>Person</th><th>Email</th><th class="n">Rate</th><th class="n">Hours</th>
-        <th class="n">Amount</th><th>Status</th><th>Paid on</th><th>Action</th></tr></thead>
+      <thead><tr><th>Person</th><th class="n">Rate</th><th class="n">Hours</th>
+        <th class="n">Earned</th><th class="n">Adjust</th><th class="n">Final pay</th>
+        <th>Status</th><th>Action</th></tr></thead>
       <tbody>${d.rows.map(r => `<tr class="${r.active?'':'inactive'}">
-        <td><button class="link" data-act="open" data-who="${esc(r.email)}">${esc(r.name)}</button></td>
-        <td class="mono">${esc(r.email)}</td><td class="n">${money(r.rate)}</td>
-        <td class="n">${hrs(r.hours)}</td><td class="n">${money(r.amount)}</td>
-        <td><span class="pill ${r.paid?'paid':r.hours>0?'due':'none'}">${r.status}</span></td>
-        <td class="mono small">${esc(r.paidAt) || '—'}</td>
+        <td><button class="link" data-act="open" data-who="${esc(r.email)}">${esc(r.name)}</button>
+          <div class="muted small mono">${esc(r.email)}</div></td>
+        <td class="n">${money(r.rate)}${r.rateFrozen ? ' <span class="tag" title="the rate this month was paid at">frozen</span>' : ''}</td>
+        <td class="n">${hrs(r.hours)}</td>
+        <td class="n">${money(r.earned)}</td>
+        <td class="n">
+          <button class="link" data-act="openadjust" data-who="${esc(r.email)}"
+            >${r.adjust ? (r.adjust > 0 ? '+' : '') + money(r.adjust) : 'add'}</button></td>
+        <td class="n"><strong>${money(r.amount)}</strong></td>
+        <td><span class="pill ${r.paid?'paid':(r.hours>0||r.adjust)?'due':'none'}">${r.status}</span>
+          ${r.paidAt ? `<div class="muted small mono">${esc(r.paidAt)}</div>` : ''}</td>
         <td><button class="sm" data-act="togglepaid" data-who="${esc(r.email)}" data-paid="${r.paid}"
-          ${r.hours <= 0 && !r.paid ? 'disabled' : ''}>${r.paid ? 'Mark unpaid' : 'Mark paid'}</button></td>
-      </tr>`).join('')}
-      <tr class="total"><td colspan="3">Total — unpaid</td><td class="n">${hrs(d.owedHours)}</td>
-        <td class="n">${money(d.owedAmount)}</td><td colspan="3"></td></tr></tbody>
+          ${r.hours <= 0 && !r.adjust && !r.paid ? 'disabled' : ''}>${r.paid ? 'Mark unpaid' : 'Mark paid'}</button></td>
+      </tr>
+      ${adjustFor === r.email ? `<tr class="adjrow"><td colspan="8">
+        <div class="adjbox">
+          <h2>Extra lines on ${esc(r.name)}'s ${monthLabel(month)} pay</h2>
+          ${r.adjustLines.length ? `<table class="grid mini"><tbody>${r.adjustLines.map(l => `
+            <tr><td>${esc(l.label)}</td><td class="n">${l.amount > 0 ? '+' : ''}${money(l.amount)}</td>
+              <td><button class="sm" data-act="deladjust" data-id="${esc(l.id)}">Remove</button></td></tr>`).join('')}
+            </tbody></table>` : '<p class="small muted">Nothing yet.</p>'}
+          ${r.paid ? '<p class="small muted">This month is marked paid. Mark it unpaid to change these.</p>' : `
+          <div class="rowform" style="margin-top:8px">
+            <input id="adjLabel" placeholder="What is it for — bonus, expenses, advance…" />
+            <input id="adjAmount" type="number" step="0.01" placeholder="Amount" style="max-width:130px" />
+            <button class="primary" data-act="addadjust" data-who="${esc(r.email)}">Add line</button>
+          </div>
+          <p class="fineprint" style="margin-bottom:0">A minus sign deducts. Every line is logged.</p>`}
+        </div></td></tr>` : ''}`).join('')}
+      <tr class="total"><td colspan="2">Total — unpaid</td><td class="n">${hrs(d.owedHours)}</td>
+        <td colspan="2"></td><td class="n">${money(d.owedAmount)}</td><td colspan="2"></td></tr></tbody>
     </table></div></div>
-    <p class="fineprint">Live from the Sheet. Everyone's hours arrive here as they type them.</p>`;
+    <p class="fineprint">Live from the Sheet. Everyone's hours arrive here as they type them.
+      <strong>Final pay</strong> is hours &times; rate plus any extra lines — click the adjust
+      figure to add a bonus, expenses or a deduction. Downloading is on this tab only, so it stays
+      with administrators; the Sheet itself is yours alone.</p>`;
 }
 
 function viewPeople() {
@@ -467,7 +543,8 @@ function viewPeople() {
       <p class="fineprint" style="margin-bottom:0">You get their invite link the moment they are added.</p>
     </div>
     <div class="panel"><div class="scroll"><table class="grid">
-      <thead><tr><th>Name</th><th>Email</th><th>Role</th><th class="n">Rate</th><th>Active</th><th>Link</th></tr></thead>
+      <thead><tr><th>Name</th><th>Email</th><th>Role</th><th class="n">Rate</th>
+        <th>Active</th><th>Password</th><th>Link</th><th></th></tr></thead>
       <tbody>${list.map(p => `<tr class="${p.active?'':'inactive'}">
         <td>${esc(p.name)}</td><td class="mono">${esc(p.email)}</td>
         <td><select data-set="role" data-who="${esc(p.email)}">
@@ -475,15 +552,24 @@ function viewPeople() {
           <option value="ADMIN" ${p.role==='ADMIN'?'selected':''}>Admin</option></select></td>
         <td class="n"><input class="t num" type="number" step="0.01" min="0" value="${p.rate}" data-set="rate" data-who="${esc(p.email)}"></td>
         <td><button class="sm" data-act="toggleactive" data-who="${esc(p.email)}" data-on="${p.active}">${p.active?'Active':'Inactive'}</button></td>
+        <td>${p.hasPassword ? '<span class="tag ok">set</span>' : '<span class="tag">none</span>'}
+          ${p.email === meRec.email
+            ? `<button class="sm" data-act="setmypw">Change</button>`
+            : (p.email ? `<button class="sm" data-act="resetpw" data-who="${esc(p.email)}">Reset</button>` : '')}</td>
         <td>${p.email === meRec.email
           ? `<button class="sm" data-act="mylink">My link</button>`
-          : `<button class="sm" data-act="reissue" data-who="${esc(p.email)}">New link</button>`}</td>
+          : `<button class="sm" data-act="reissue" data-who="${esc(p.email)}">Show</button>
+             ${p.email ? `<button class="sm" data-act="mailinvite" data-who="${esc(p.email)}">Email it</button>` : ''}`}</td>
+        <td>${p.email === meRec.email ? ''
+          : `<button class="sm" data-act="delperson" data-who="${esc(p.email)}">Delete</button>`}</td>
       </tr>`).join('')}</tbody>
     </table></div></div>
     ${linkBoxHtml()}
     <p class="fineprint">An invite link is the whole of someone's sign-in, so send it to them and
-      nobody else. <strong>New link</strong> issues a fresh one and kills the old one — use it if a
-      link goes astray or somebody leaves.</p>`;
+      nobody else. <strong>Show</strong> and <strong>Email it</strong> both issue a fresh link and
+      stop the old one working. <strong>Reset</strong> emails a temporary password that lasts an
+      hour and must be changed on arrival. <strong>Delete</strong> removes the person and every
+      hour, month and adjustment of theirs — there is no undo, so it asks twice.</p>`;
 }
 
 function viewLogs() {
@@ -813,6 +899,7 @@ function paint() {
   if (!cfg.token) { app.innerHTML = note + (cache.ready === false ? screenSetup() : screenNoToken());
                     flash = null; return wire(); }
   if (!meRec)     { app.innerHTML = note + '<div class="empty">Loading…</div>'; flash = null; return wire(); }
+  if (needPassword) { app.innerHTML = note + screenChoosePassword(); flash = null; return wire(); }
   app.innerHTML = shell(
     tab === 'sheet'  ? viewSheet()  :
     tab === 'dash'   ? viewDash()   :
@@ -956,6 +1043,95 @@ function wire() {
       const who = el.dataset.who;
       switch (act) {
         case 'dismiss': flash = null; paint(); break;
+        case 'mode-forgot':   signinMode = 'forgot';   paint(); break;
+        case 'mode-link':     signinMode = 'link';     paint(); break;
+        case 'mode-password': signinMode = 'password'; paint(); break;
+        case 'dologin': {
+          const email = (document.getElementById('liEmail') || {}).value || '';
+          const pass  = (document.getElementById('liPass')  || {}).value || '';
+          run(async () => {
+            if (!email || !pass) throw new Error('Both boxes, please.');
+            const r = await api('login', { email: email.trim(), password: pass });
+            cfg.token = r.token; saveCfg();
+            meRec = (await api('me')).me;
+            needPassword = !!r.mustChange;
+            if (!needPassword) { month = thisMonth(); await loadTab(); }
+          });
+          break;
+        }
+        case 'doforgot': {
+          const email = (document.getElementById('fgmail') || {}).value || '';
+          run(async () => {
+            if (!email) throw new Error('Your email address, please.');
+            await api('forgot', { email: email.trim(), pageUrl: pageUrl() });
+            signinMode = 'password';
+            say('ok', 'If that address is registered, a temporary password is on its way. ' +
+                      'It works for one hour.');
+          });
+          break;
+        }
+        case 'savepw': {
+          const a = (document.getElementById('pw1') || {}).value || '';
+          const b = (document.getElementById('pw2') || {}).value || '';
+          run(async () => {
+            if (a !== b) throw new Error('Those two do not match.');
+            if (a.length < 8) throw new Error('Use at least 8 characters.');
+            await api('setPassword', { password: a });
+            needPassword = false;
+            meRec = (await api('me')).me;
+            month = month || thisMonth();
+            await loadTab();
+            say('ok', 'Saved. You can now sign in with your email address anywhere.');
+          });
+          break;
+        }
+        case 'skippw': needPassword = false; go(); break;
+        case 'setmypw': needPassword = true; paint(); break;
+        case 'resetpw': run(async () => {
+          const r = await api('resetPassword', { who, pageUrl: pageUrl() });
+          cache.people = (await api('people')).people;
+          say('ok', 'A temporary password is on its way to ' + r.sentTo + '. It works for one hour.');
+        }); break;
+        case 'mailinvite': run(async () => {
+          const r = await api('setPerson', { who, reissue: true });
+          await api('emailInvite', { who, link: inviteLink(r.token), pageUrl: pageUrl() });
+          cache.people = (await api('people')).people;
+          say('ok', 'A fresh invite link has been emailed to ' + who + '. Any older link has stopped working.');
+        }); break;
+        case 'delperson': {
+          if (el.dataset.armed !== '1') {
+            el.dataset.armed = '1';
+            el.textContent = 'Click again — this cannot be undone';
+            el.style.color = 'var(--bad)'; el.style.borderColor = 'var(--bad)';
+            setTimeout(() => { if (el.isConnected) { el.dataset.armed = '';
+              el.textContent = 'Delete'; el.style.color = ''; el.style.borderColor = ''; } }, 6000);
+            break;
+          }
+          run(async () => {
+            const r = await api('deletePerson', { who });
+            cache.people = (await api('people')).people;
+            cache.dash = null; cache.summary = null;
+            say('ok', `${who} removed — ${r.removed.entries} day(s), ${r.removed.periods} ` +
+                      `month(s) and ${r.removed.adjust} adjustment(s) went with them.`);
+          });
+          break;
+        }
+        case 'addadjust': {
+          const f = { who: el.dataset.who,
+                      label: (document.getElementById('adjLabel') || {}).value || '',
+                      amount: (document.getElementById('adjAmount') || {}).value || '' };
+          run(async () => {
+            await api('addAdjust', { ...f, month });
+            cache.dash = await api('dashboard', { month });
+            say('ok', 'Added to ' + monthLabel(month) + '.');
+          });
+          break;
+        }
+        case 'deladjust': run(async () => {
+          await api('removeAdjust', { id: el.dataset.id });
+          cache.dash = await api('dashboard', { month });
+        }); break;
+        case 'openadjust': adjustFor = (adjustFor === who ? '' : who); paint(); break;
         case 'hidecopy': linkBox = null; paint(); break;
         case 'docopy': {
           const ta = document.getElementById('copytext');
